@@ -102,28 +102,6 @@ def _build_reference_sets(
     return grouped_refs, negatives
 
 
-def _class_distances(
-    query_embs: np.ndarray,
-    class_refs: Dict[str, np.ndarray],
-    top_k: int,
-) -> Tuple[List[str], np.ndarray]:
-    class_names = sorted(class_refs)
-    distances = []
-    for cls in class_names:
-        refs = class_refs[cls]
-        sample_distances = _normalized_euclidean_distances(query_embs, refs)
-        k = min(top_k, refs.shape[0])
-        nearest_mean = np.partition(sample_distances, kth=k - 1, axis=1)[:, :k].mean(
-            axis=1
-        )
-
-        centroid = _l2_normalize(refs.mean(axis=0, keepdims=True))
-        centroid_distance = _normalized_euclidean_distances(query_embs, centroid)[:, 0]
-
-        distances.append(np.minimum(nearest_mean, centroid_distance))
-    return class_names, np.vstack(distances).T
-
-
 def _class_thresholds(
     class_refs: Dict[str, np.ndarray],
     negative_refs: Optional[np.ndarray],
@@ -189,52 +167,85 @@ def get_classes(
     """
     if not embs:
         return []
-    if not labeled_embs:
-        return [None] * len(embs)
+    return FaceMatcher(labeled_paths, labeled_embs).match(embs, thr)
 
-    class_refs, negative_refs = _build_reference_sets(labeled_paths, labeled_embs)
-    if not class_refs:
-        return [None] * len(embs)
 
-    margin = _resolve_class_margin()
-    class_thresholds = _class_thresholds(class_refs, negative_refs, margin)
-    query_embs = _l2_normalize(_as_2d_array(embs))
-    class_names, dist = _class_distances(
-        query_embs, class_refs, top_k=_resolve_class_top_k()
-    )
+class FaceMatcher:
+    """Immutable gallery snapshot. Rebuild when references or scoring settings change."""
 
-    best_indices = dist.argmin(axis=1)
-    best_distances = dist[np.arange(dist.shape[0]), best_indices]
+    def __init__(self, labeled_paths, labeled_embs):
+        refs, self.negatives = _build_reference_sets(labeled_paths, labeled_embs)
+        self.names = sorted(refs)
+        self.margin = _resolve_class_margin()
+        self.thresholds = _class_thresholds(refs, self.negatives, self.margin)
+        self.top_k = _resolve_class_top_k()
+        self.groups = []
+        if not self.names:
+            return
 
-    second_distances = np.full(len(embs), np.inf, dtype=np.float32)
-    if dist.shape[1] > 1:
-        partitioned = np.partition(dist, kth=1, axis=1)
-        second_distances = partitioned[:, 1]
+        # Classes with equal sample counts can share one dense matrix multiply
+        # and one top-k reduction without padding sparse identities.
+        by_size = {}
+        for index, name in enumerate(self.names):
+            by_size.setdefault(len(refs[name]), []).append(index)
+        for size, indices in by_size.items():
+            samples = np.vstack([refs[self.names[i]] for i in indices])
+            self.groups.append((indices, size, samples))
+        means = [refs[name].mean(axis=0) for name in self.names]
+        self.centroids = _l2_normalize(np.stack(means))
 
-    negative_distances = np.full(len(embs), np.inf, dtype=np.float32)
-    if negative_refs is not None:
-        negative_distances = _normalized_euclidean_distances(
-            query_embs, negative_refs
-        ).min(axis=1)
+    def match(self, embs, thr=1.0) -> List[Optional[str]]:
+        if not self.names:
+            return [None] * len(embs)
+        results = []
+        for start in range(0, len(embs), 64):
+            results.extend(self._match_batch(embs[start:start + 64], thr))
+        return results
 
-    classes: List[Optional[str]] = []
-    for best_index, best_distance, second_distance, negative_distance in zip(
-        best_indices,
-        best_distances,
-        second_distances,
-        negative_distances,
-    ):
-        best_class = class_names[best_index]
-        max_allowed_distance = min(thr, class_thresholds[best_class])
-        if best_distance > max_allowed_distance:
-            classes.append(None)
-        elif negative_distance <= best_distance + margin:
-            classes.append(None)
-        elif second_distance - best_distance < margin:
-            classes.append(None)
-        else:
-            classes.append(best_class)
-    return classes
+    def _match_batch(self, embs, thr):
+        query_embs = _l2_normalize(_as_2d_array(embs))
+        dist = _normalized_euclidean_distances(query_embs, self.centroids)
+        for indices, size, samples in self.groups:
+            scores = _normalized_euclidean_distances(query_embs, samples)
+            scores = scores.reshape(len(embs), len(indices), size)
+            k = min(self.top_k, size)
+            if k < size:
+                scores.partition(k - 1, axis=2)
+            nearest = scores[:, :, :k].mean(axis=2)
+            dist[:, indices] = np.minimum(dist[:, indices], nearest)
+
+        best_indices = dist.argmin(axis=1)
+        best_distances = dist[np.arange(dist.shape[0]), best_indices]
+
+        second_distances = np.full(len(embs), np.inf, dtype=np.float32)
+        if dist.shape[1] > 1:
+            partitioned = np.partition(dist, kth=1, axis=1)
+            second_distances = partitioned[:, 1]
+
+        negative_distances = np.full(len(embs), np.inf, dtype=np.float32)
+        if self.negatives is not None:
+            negative_distances = _normalized_euclidean_distances(
+                query_embs, self.negatives
+            ).min(axis=1)
+
+        classes: List[Optional[str]] = []
+        for best_index, best_distance, second_distance, negative_distance in zip(
+            best_indices,
+            best_distances,
+            second_distances,
+            negative_distances,
+        ):
+            best_class = self.names[best_index]
+            max_allowed_distance = min(thr, self.thresholds[best_class])
+            if best_distance > max_allowed_distance:
+                classes.append(None)
+            elif negative_distance <= best_distance + self.margin:
+                classes.append(None)
+            elif second_distance - best_distance < self.margin:
+                classes.append(None)
+            else:
+                classes.append(best_class)
+        return classes
 
 
 def export(
@@ -263,13 +274,11 @@ def export(
     :param boxes: Bounding boxes aligned with paths and embeddings
     """
     # Derive all the labeled classes
-    classes = get_classes(
-        embs=embs,
-        labeled_paths=labeled_paths,
-        labeled_embs=labeled_embs,
-        thr=thr,
-    )
+    classes = get_classes(embs, labeled_paths, labeled_embs, thr)
+    _export_classified(paths, classes, write_f, draw_boxes, device, boxes)
 
+
+def _export_classified(paths, classes, write_f, draw_boxes, device, boxes):
     images: Dict[Path, Dict[str, list]] = {}
     for index, (cls, path) in enumerate(zip(classes, paths)):
         item = images.setdefault(path, {"classes": [], "boxes": []})

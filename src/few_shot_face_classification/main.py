@@ -26,11 +26,10 @@ from few_shot_face_classification.embed import (
     validate_face,
 )
 from few_shot_face_classification.exceptions import InvalidImageException
-from few_shot_face_classification.similarity import export, get_classes
+from few_shot_face_classification.similarity import FaceMatcher, _export_classified, get_classes
 from few_shot_face_classification.utils import Conflict
 
-_EXPORT_LABELED_PATHS = None
-_EXPORT_LABELED_EMBS = None
+_EXPORT_MATCHER = None
 _EXPORT_WRITE_F = None
 _EXPORT_THR = 1.0
 _EXPORT_DRAW_BOXES = True
@@ -192,68 +191,36 @@ def detect_and_export(
     if not chunks:
         return
     
-    # Embed and export each chunk
-    if resolved_device.type == "cuda":
-        mtcnn, vggface2 = get_networks(device=device)
-        args = (
-            labeled_paths,
-            labeled_embs,
-            write_f,
-            thr,
-            draw_boxes,
-            device,
-            mtcnn,
-            vggface2,
-        )
-        list(tqdm((_embed_and_export(chunk, *args) for chunk in chunks), total=len(chunks), desc="Exporting"))
-        return
-
-    workers = min(resolve_num_workers(num_workers), len(chunks)) if chunks else 1
+    matcher = FaceMatcher(labeled_paths, labeled_embs)
+    del labeled_paths, labeled_embs
+    args = (matcher, write_f, thr, draw_boxes, device)
+    workers = 1 if resolved_device.type == 'cuda' else min(resolve_num_workers(num_workers), len(chunks))
     if workers == 1:
-        _configure_cpu_worker_threads()
-        mtcnn, vggface2 = get_networks(device=device)
-        args = (
-            labeled_paths,
-            labeled_embs,
-            write_f,
-            thr,
-            draw_boxes,
-            device,
-            mtcnn,
-            vggface2,
-        )
-        list(tqdm((_embed_and_export(chunk, *args) for chunk in chunks), total=len(chunks), desc="Exporting"))
+        if resolved_device.type == 'cpu':
+            _configure_cpu_worker_threads()
+        networks = get_networks(device=device)
+        for chunk in tqdm(chunks, desc='Exporting'):
+            _embed_and_export(chunk, *args, *networks)
     else:
-        initializer_args = (
-            labeled_paths,
-            labeled_embs,
-            write_f,
-            thr,
-            draw_boxes,
-            device,
-        )
-        with Pool(workers, initializer=_init_export_worker, initargs=initializer_args) as p:
-            list(tqdm(
-                p.imap(_embed_and_export_worker, chunks, chunksize=resolve_pool_chunksize(len(chunks), workers)),
-                total=len(chunks),
-                desc="Exporting",
-            ))
+        with Pool(workers, initializer=_init_export_worker, initargs=args) as pool:
+            results = pool.imap(_embed_and_export_worker, chunks,
+                                chunksize=resolve_pool_chunksize(len(chunks), workers))
+            for _ in tqdm(results, total=len(chunks), desc='Exporting'):
+                pass
 
 
 def _init_export_worker(
-        labeled_paths: List[Path],
-        labeled_embs: List[Any],
+        matcher: FaceMatcher,
         write_f: Path,
         thr: float,
         draw_boxes: bool,
         device: str,
 ) -> None:
-    global _EXPORT_LABELED_PATHS, _EXPORT_LABELED_EMBS, _EXPORT_WRITE_F
+    global _EXPORT_MATCHER, _EXPORT_WRITE_F
     global _EXPORT_THR, _EXPORT_DRAW_BOXES, _EXPORT_DEVICE
 
     _init_embed_worker(device)
-    _EXPORT_LABELED_PATHS = labeled_paths
-    _EXPORT_LABELED_EMBS = labeled_embs
+    _EXPORT_MATCHER = matcher
     _EXPORT_WRITE_F = write_f
     _EXPORT_THR = thr
     _EXPORT_DRAW_BOXES = draw_boxes
@@ -262,8 +229,7 @@ def _init_export_worker(
 
 def _embed_and_export(
         paths: List[Path],
-        labeled_paths: List[Path],
-        labeled_embs: List[Any],
+        matcher: FaceMatcher,
         write_f: Path,
         thr: float,
         draw_boxes: bool,
@@ -288,22 +254,11 @@ def _embed_and_export(
             vggface2=vggface2,
         )
     
-    # Export the results
-    export(
-            paths=paths,
-            embs=embs,
-            labeled_paths=labeled_paths,
-            labeled_embs=labeled_embs,
-            write_f=write_f,
-            thr=thr,
-            draw_boxes=draw_boxes,
-            device=device,
-            boxes=boxes,
-    )
+    _export_classified(paths, matcher.match(embs, thr), write_f, draw_boxes, device, boxes)
 
 
 def _embed_and_export_worker(paths: List[Path]) -> None:
-    if _EXPORT_LABELED_PATHS is None or _EXPORT_LABELED_EMBS is None or _EXPORT_WRITE_F is None:
+    if _EXPORT_MATCHER is None or _EXPORT_WRITE_F is None:
         raise RuntimeError("Export worker was not initialized")
 
     boxes = None
@@ -311,16 +266,9 @@ def _embed_and_export_worker(paths: List[Path]) -> None:
         embedded_paths, embs, boxes = _embed_batch_with_boxes_worker(paths)
     else:
         embedded_paths, embs = _embed_batch_worker(paths)
-    export(
-            paths=embedded_paths,
-            embs=embs,
-            labeled_paths=_EXPORT_LABELED_PATHS,
-            labeled_embs=_EXPORT_LABELED_EMBS,
-            write_f=_EXPORT_WRITE_F,
-            thr=_EXPORT_THR,
-            draw_boxes=_EXPORT_DRAW_BOXES,
-            device=_EXPORT_DEVICE,
-            boxes=boxes,
+    _export_classified(
+        embedded_paths, _EXPORT_MATCHER.match(embs, _EXPORT_THR),
+        _EXPORT_WRITE_F, _EXPORT_DRAW_BOXES, _EXPORT_DEVICE, boxes,
     )
 
 

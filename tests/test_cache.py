@@ -25,8 +25,7 @@ class PortableCacheTests(unittest.TestCase):
 
     def test_missing_and_empty_folder(self):
         original = self.file.read_bytes()
-        with patch.object(cache, 'embed_folder', side_effect=AssertionError), \
-                patch.object(cache, 'embed_paths', side_effect=AssertionError):
+        with patch.object(cache, 'build_embeddings_cache', side_effect=AssertionError):
             for loader in (self.load, lambda: load_embeddings_cache(self.file), self.load):
                 paths, vectors = loader()
                 self.assertEqual(get_classes(vectors, paths, vectors), ['Ada', None])
@@ -46,6 +45,6 @@ class PortableCacheTests(unittest.TestCase):
         a.touch()
         cache.save_embeddings_cache(self.file, self.labels, [a], [1])
         b.touch()
-        with patch.object(cache, 'embed_paths', return_value=([b], [2])) as embed:
+        with patch('few_shot_face_classification.embed.embed_paths', return_value=([b], [2])) as embed:
             self.assertEqual(self.load(), ([a, b], [1, 2]))
             self.assertEqual(embed.call_args[0][0], [b])

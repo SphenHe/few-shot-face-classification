@@ -7,7 +7,7 @@ from PIL import Image
 
 from few_shot_face_classification.cache import load_or_build_embeddings_cache
 from few_shot_face_classification.embed import embed_with_boxes, get_networks
-from few_shot_face_classification.similarity import _draw_faces_on_image, get_classes
+from few_shot_face_classification.similarity import _draw_faces_on_image, FaceMatcher
 
 
 def parse_args() -> argparse.Namespace:
@@ -40,6 +40,7 @@ def main() -> None:
     )
     print(f"Ready with {len(labeled_embs)} labeled faces from {args.labeled}")
 
+    matcher = FaceMatcher(labeled_paths, labeled_embs)
     # Load networks (auto-select GPU if available)
     mtcnn, vggface2 = get_networks(device=args.device)
 
@@ -67,7 +68,7 @@ def main() -> None:
         embs, boxes = embed_with_boxes(pil_im, mtcnn=mtcnn, vggface2=vggface2, device=args.device)
 
         if boxes:
-            names = get_classes(embs, labeled_paths, labeled_embs, thr=args.threshold)
+            names = matcher.match(embs, thr=args.threshold)
             names = [n if n else "Unknown" for n in names]
 
             # Draw boxes and names using the existing PIL-based helper

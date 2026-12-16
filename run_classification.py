@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from few_shot_face_classification import detect_and_export
 from few_shot_face_classification.data import get_im_paths
-from few_shot_face_classification.embed import resolve_num_workers, resolve_torch_threads
+from few_shot_face_classification.embed import _available_cpu_count, resolve_num_workers, resolve_torch_threads
 from few_shot_face_classification.utils import Conflict
 
 
@@ -23,7 +23,11 @@ def main():
     DATA_RESULTS = DATA_ROOT / "results"  # 结果输出文件夹
     CACHE_FILE = DATA_ROOT / "embeddings_cache.pkl"  # 嵌入缓存
     DEVICE = "cpu"  # 可改为 "cuda" 使用 GPU；或改为 "auto" 自动选择
-    NUM_WORKERS = int(os.environ["FSFC_NUM_WORKERS"]) if "FSFC_NUM_WORKERS" in os.environ else None
+    NUM_WORKERS = int(os.getenv("FSFC_NUM_WORKERS", "1"))
+    if NUM_WORKERS == 1:
+        os.environ.setdefault("FSFC_TORCH_THREADS", str(min(4, _available_cpu_count())))
+    if DEVICE == "cpu":
+        os.environ.setdefault("FSFC_FACE_BATCH_SIZE", "8")
     BATCH_SIZE = int(os.getenv("FSFC_BATCH_SIZE", "32"))
     DRAW_BOXES = os.getenv("FSFC_DRAW_BOXES", "1") != "0"  # 设为 0 可跳过画框以提速
     

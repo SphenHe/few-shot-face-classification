@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from few_shot_face_classification.data import get_im_paths
-from few_shot_face_classification.embed import embed_paths, embed_folder
 
 
 _CACHE_VERSION = 2
@@ -144,6 +143,8 @@ def build_embeddings_cache(
         log: _Logger = None,
 ) -> Tuple[List[Path], List[Any]]:
     """Build labeled embeddings and optionally persist them to cache."""
+    from .embed import embed_folder
+
     labeled_paths, labeled_embeddings = embed_folder(
         labeled_folder,
         batch_size=batch_size,
@@ -201,6 +202,8 @@ def load_or_build_embeddings_cache(
             pending_paths = [labeled_folder / path for path in sorted(pending)]
             if log is not None:
                 log(f"Embedding {len(pending_paths)} new or changed labeled images...")
+            from .embed import embed_paths
+
             new_paths, new_embeddings = embed_paths(
                 pending_paths,
                 batch_size=batch_size,

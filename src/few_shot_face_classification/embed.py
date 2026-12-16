@@ -51,6 +51,8 @@ def get_networks(device: str = "cpu") -> Tuple[MTCNN, InceptionResnetV1]:
     
     # Use the VGGFace2 to create the embedding
     vggface2 = InceptionResnetV1(pretrained='vggface2').to(resolved_device).eval()
+    if resolved_device.type == 'cpu' and torch.get_num_threads() > 1 and torch.backends.mkldnn.is_available():
+        vggface2.to(memory_format=torch.channels_last)
     return mtcnn, vggface2
 
 
@@ -310,6 +312,7 @@ def embed(
     return embeddings
 
 
+@torch.inference_mode()
 def embed_with_boxes(
         im: Image,
         mtcnn: Optional[MTCNN] = None,

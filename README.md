@@ -256,11 +256,11 @@ build_embeddings_cache(
 将可信的 `data/embeddings_cache.pkl` 复制到另一台机器即可，无需复制标注照片。`data/labeled/` 不存在或没有受支持的图片时，批量识别、单张识别、视频和考勤会只读使用缓存中的全部身份。批量识别仍需将待识别图片放入 `data/raw/`，再运行 `python run_classification.py`。如果已有查询向量，可直接比较，无需加载模型权重：
 
 ```python
-from few_shot_face_classification import load_embeddings_cache
-from few_shot_face_classification.similarity import get_classes
+from few_shot_face_classification import FaceMatcher, load_embeddings_cache
 
 paths, vectors = load_embeddings_cache("data/embeddings_cache.pkl")
-names = get_classes([query_vector], paths, vectors)  # 与建库时使用同一模型的向量
+matcher = FaceMatcher(paths, vectors)  # 每次加载或更新向量库后创建一次
+names = matcher.match([query_vector])  # 后续查询复用 matcher，向量需来自同一模型
 ```
 
 缓存包含敏感的人脸向量，且 pickle 反序列化可执行代码，请只加载可信文件。部署前如曾删除身份，请用完整且最新的标注目录重新建库，否则缓存可能仍包含已删除的身份。有部分本地标注图时，自动模式会按本地目录同步；要忽略本地目录，请使用上面的只读接口。
@@ -280,7 +280,15 @@ for path, people_count in counts.items():
 
 cache 会按标注图片文件清单、修改时间和文件大小判断是否可复用。删除图片时只在内存中过滤，不会改写 cache；新增或修改图片时只补算对应图片的 embedding，并保留未变化图片的已有 cache。
 
-CPU 服务器上不要直接按 CPU 核数开满进程。默认会根据进程可用 CPU、cgroup 限额和可用内存保守估算 worker 数，每个 worker 内部默认只使用 1 个 PyTorch 线程；需要固定 worker 数时可以手动覆盖：
+仅比较向量时无需导入 PyTorch 或 FaceNet。视频、考勤和批量导出会在加载标注后预计算各身份的阈值和中心向量，而不是逐帧重算。
+
+`run_classification.py` 在 CPU 上默认使用一个模型进程、最多 4 个 PyTorch 线程，每批最多提取 8 张人脸的特征。内存紧张时可降低人脸批量；单核机器可固定一个线程：
+
+```bash
+FSFC_TORCH_THREADS=1 FSFC_FACE_BATCH_SIZE=4 python3 run_classification.py
+```
+
+直接调用库函数时，未指定的 worker 数仍按可用 CPU、cgroup 限额和内存估算。每个进程各自载入模型，内存充足的服务器可手动增加进程数：
 
 ```bash
 FSFC_NUM_WORKERS=8 FSFC_TORCH_THREADS=1 python3 run_classification.py

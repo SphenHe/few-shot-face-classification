@@ -85,7 +85,7 @@ class RecognitionWorker:
         try:
             from few_shot_face_classification.cache import load_or_build_embeddings_cache
             from few_shot_face_classification.embed import embed_with_boxes, get_networks
-            from few_shot_face_classification.similarity import _draw_faces_on_image, get_classes
+            from few_shot_face_classification.similarity import _draw_faces_on_image, FaceMatcher
 
             self.events.put({"type": "status", "text": "正在加载标注数据和模型…"})
             labeled_paths, labeled_embs = load_or_build_embeddings_cache(
@@ -113,6 +113,7 @@ class RecognitionWorker:
             if not available_names:
                 raise RuntimeError("没有可用于签到的有效标注照片，请使用“姓名_序号.jpg”命名")
 
+            matcher = FaceMatcher(labeled_paths, labeled_embs)
             mtcnn, vggface2 = get_networks(device=self.args.device)
             cap = cv2.VideoCapture(self.args.camera)
             if self.args.width:
@@ -133,9 +134,7 @@ class RecognitionWorker:
                 embeddings, boxes = embed_with_boxes(
                     image, mtcnn=mtcnn, vggface2=vggface2, device=self.args.device
                 )
-                classes = get_classes(
-                    embeddings, labeled_paths, labeled_embs, thr=self.args.threshold
-                )
+                classes = matcher.match(embeddings, thr=self.args.threshold)
                 display_names = [name if name else "Unknown" for name in classes]
                 detected: Set[str] = {name for name in classes if name in roster_set}
                 if boxes:
