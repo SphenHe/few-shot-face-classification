@@ -6,6 +6,7 @@
 import os
 from pathlib import Path
 from few_shot_face_classification import detect_and_export
+from few_shot_face_classification.data import get_im_paths
 from few_shot_face_classification.embed import resolve_num_workers, resolve_torch_threads
 from few_shot_face_classification.utils import Conflict
 
@@ -28,15 +29,19 @@ def main():
     
     # 显示数据统计
     raw_images = list(DATA_RAW.glob("*.*"))
-    labeled_images = list(DATA_LABELED.glob("*.*"))
+    labeled_images = get_im_paths(DATA_LABELED)
     
     print(f"\n📁 数据统计:")
     print(f"  - 原始图片文件夹: {DATA_RAW}")
     print(f"  - 标注人脸文件夹: {DATA_LABELED}")
     print(f"  - 原始图片数量: {len(raw_images)}")
     print(f"  - 标注人脸数量: {len(labeled_images)}")
-    if not DATA_RAW.exists() or not DATA_LABELED.exists():
-        raise FileNotFoundError("请先创建 data/raw 和 data/labeled，并把数据放到对应文件夹中。")
+    if not DATA_RAW.is_dir():
+        raise FileNotFoundError("请将待识别图片放入 data/raw。")
+    if not labeled_images:
+        if not CACHE_FILE.is_file():
+            raise FileNotFoundError("请提供 data/labeled 中的标注照片或 data/embeddings_cache.pkl。")
+        print(f"  - 无本地标注照片，只读使用向量缓存: {CACHE_FILE}")
 
     # 创建结果文件夹
     DATA_RESULTS.mkdir(exist_ok=True, parents=True)
@@ -48,8 +53,9 @@ def main():
         if name != 'none':
             names.add(name)
     
-    print(f"  - 目标识别人数: {len(names)}")
-    print(f"\n🎯 目标人物列表:")
+    if labeled_images:
+        print(f"  - 目标识别人数: {len(names)}")
+        print(f"\n🎯 目标人物列表:")
     for i, name in enumerate(sorted(names), 1):
         print(f"  {i:2d}. {name}")
     

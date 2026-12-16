@@ -28,7 +28,23 @@ def _file_metadata(folder: Path) -> _FileMeta:
 
 
 def _restore_paths(raw_paths: List[Any], folder: Path) -> List[Path]:
-    return [folder / Path(path) for path in raw_paths]
+    return [folder / Path(str(path).replace('\\', '/')) for path in raw_paths]
+
+
+def _read_cache(cache_file: Path, folder: Path):
+    with cache_file.open('rb') as f:
+        data = pickle.load(f)
+    paths = _restore_paths(data['paths'], folder)
+    embeddings = data['embeddings']
+    if len(paths) != len(embeddings):
+        raise ValueError('Cached paths and embeddings have different lengths')
+    return data, paths, embeddings
+
+
+def load_embeddings_cache(cache_file: Path) -> Tuple[List[Path], List[Any]]:
+    """Read a trusted pickle without accessing images. Paths are identity metadata."""
+    _, paths, embeddings = _read_cache(Path(cache_file), Path())
+    return paths, embeddings
 
 
 def _current_cached_files(
@@ -148,7 +164,7 @@ def load_or_build_embeddings_cache(
         num_workers: Optional[int] = None,
         log: _Logger = None,
 ) -> Tuple[List[Path], List[Any]]:
-    """Load cached embeddings when possible, otherwise build the shared cache."""
+    """Use a trusted cache read-only without labels; otherwise sync local images."""
     if not use_cache or cache_file is None:
         return build_embeddings_cache(
             labeled_folder,
@@ -160,20 +176,21 @@ def load_or_build_embeddings_cache(
 
     labeled_folder = Path(labeled_folder)
     cache_file = Path(cache_file)
+    current_files = _file_metadata(labeled_folder)
+    if not current_files:
+        # Never overwrite the only copy of the gallery on a failed offline load.
+        if not cache_file.is_file():
+            raise FileNotFoundError(f'No labeled images in {labeled_folder} or cache at {cache_file}')
+        _, paths, embeddings = _read_cache(cache_file, labeled_folder)
+        if log is not None:
+            log(f'Using {len(paths)} cached embeddings without reference images: {cache_file}')
+        return paths, embeddings
 
     if cache_file.exists():
         if log is not None:
             log(f"Loading embeddings from cache: {cache_file}")
         try:
-            with open(cache_file, "rb") as f:
-                data = pickle.load(f)
-
-            paths = _restore_paths(data["paths"], labeled_folder)
-            embeddings = data["embeddings"]
-            if len(paths) != len(embeddings):
-                raise ValueError("Cached paths and embeddings have different lengths")
-
-            current_files = _file_metadata(labeled_folder)
+            data, paths, embeddings = _read_cache(cache_file, labeled_folder)
             cached_current, pending = _current_cached_files(data, current_files, cache_file, labeled_folder)
             paths, embeddings = _filter_embeddings(paths, embeddings, labeled_folder, cached_current)
             if not pending:

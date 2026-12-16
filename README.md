@@ -251,6 +251,20 @@ build_embeddings_cache(
 )
 ```
 
+### 仅使用向量缓存识别
+
+将可信的 `data/embeddings_cache.pkl` 复制到另一台机器即可，无需复制标注照片。`data/labeled/` 不存在或没有受支持的图片时，批量识别、单张识别、视频和考勤会只读使用缓存中的全部身份。批量识别仍需将待识别图片放入 `data/raw/`，再运行 `python run_classification.py`。如果已有查询向量，可直接比较，无需加载模型权重：
+
+```python
+from few_shot_face_classification import load_embeddings_cache
+from few_shot_face_classification.similarity import get_classes
+
+paths, vectors = load_embeddings_cache("data/embeddings_cache.pkl")
+names = get_classes([query_vector], paths, vectors)  # 与建库时使用同一模型的向量
+```
+
+缓存包含敏感的人脸向量，且 pickle 反序列化可执行代码，请只加载可信文件。部署前如曾删除身份，请用完整且最新的标注目录重新建库，否则缓存可能仍包含已删除的身份。有部分本地标注图时，自动模式会按本地目录同步；要忽略本地目录，请使用上面的只读接口。
+
 统计单张或整个文件夹照片中的人数：
 
 ```python
