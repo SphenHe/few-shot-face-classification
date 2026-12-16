@@ -139,20 +139,34 @@ def _class_thresholds(
         for cls, refs in class_refs.items()
     }
 
-    for cls, refs in class_refs.items():
-        impostor_refs = []
-        for other_cls, other_refs in class_refs.items():
-            if other_cls != cls:
-                impostor_refs.append(other_refs)
-        if negative_refs is not None:
-            impostor_refs.append(negative_refs)
-        if not impostor_refs:
-            continue
+    if not class_refs or (len(class_refs) == 1 and negative_refs is None):
+        return thresholds
 
-        impostors = np.vstack(impostor_refs)
-        nearest_impostor_distance = _normalized_euclidean_distances(
-            refs, impostors
-        ).min()
+    # Compare each pair of tiles once. Negatives form a final group that
+    # constrains named classes but needs no threshold of its own.
+    groups = list(class_refs.values())
+    if negative_refs is not None:
+        groups.append(negative_refs)
+    refs = np.vstack(groups)
+    labels = np.repeat(np.arange(len(groups)), [len(g) for g in groups])
+    nearest = np.full(len(refs), np.inf, dtype=refs.dtype)
+    tile = 512
+    for i in range(0, sum(map(len, class_refs.values())), tile):
+        left = slice(i, i + tile)
+        for j in range(i, len(refs), tile):
+            right = slice(j, j + tile)
+            if labels[i] == labels[right][-1]:
+                continue  # Both blocks belong entirely to one group.
+            distances = _normalized_euclidean_distances(refs[left], refs[right])
+            distances[labels[left, None] == labels[None, right]] = np.inf
+            np.minimum(nearest[left], distances.min(axis=1), out=nearest[left])
+            if i != j:
+                np.minimum(nearest[right], distances.min(axis=0), out=nearest[right])
+
+    start = 0
+    for cls, examples in class_refs.items():
+        nearest_impostor_distance = nearest[start:start + len(examples)].min()
+        start += len(examples)
         thresholds[cls] = min(
             thresholds[cls], max(0.0, nearest_impostor_distance - margin)
         )

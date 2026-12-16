@@ -1,4 +1,5 @@
 """Complete A to Z functions on the data."""
+from collections import Counter
 from glob import glob
 from multiprocessing import Pool
 from pathlib import Path
@@ -113,15 +114,19 @@ def validate_labels(
     for path in paths:
         im = load_single(path)
         if not validate_face(im, val_single=True, mtcnn=mtcnn, vggface2=vggface2, device=device):
-            if conflict == Conflict.WARN:
-                print(f"Image '{path}' is invalid!")
-            elif conflict == Conflict.REMOVE:
-                print(f"Invalid image '{path}', removing...")
-                path.unlink(missing_ok=True)
-            elif conflict == Conflict.MOVE:
-                _move_invalid_label(path, error_dir)
-            elif conflict == Conflict.CRASH:
-                raise InvalidImageException(path)
+            _handle_invalid_label(path, conflict, error_dir)
+
+
+def _handle_invalid_label(path: Path, conflict: Conflict, error_dir: Path) -> None:
+    if conflict == Conflict.WARN:
+        print(f"Image '{path}' is invalid!")
+    elif conflict == Conflict.REMOVE:
+        print(f"Invalid image '{path}', removing...")
+        path.unlink(missing_ok=True)
+    elif conflict == Conflict.MOVE:
+        _move_invalid_label(path, error_dir)
+    elif conflict == Conflict.CRASH:
+        raise InvalidImageException(path)
 
 
 def detect_and_export(
@@ -153,10 +158,9 @@ def detect_and_export(
     labeled_f = Path(labeled_f)
     write_f = Path(write_f)
 
-    # First, validate that all labels are indeed correct.
     resolved_device = resolve_device(device)
-    validate_labels(labeled_f, conflict=conflict, device=device)
 
+    label_inventory = get_im_paths(labeled_f)
     # Embed the data (cached when possible)
     labeled_paths, labeled_embs = load_or_build_embeddings_cache(
         labeled_f,
@@ -167,6 +171,16 @@ def detect_and_export(
         num_workers=num_workers,
     )
     
+    # Each detected face contributes one row, including on cache hits.
+    counts = Counter(labeled_paths)
+    for path in label_inventory:
+        if counts[path] != 1:
+            _handle_invalid_label(path, conflict, labeled_f.parent / "error_data")
+    if conflict in (Conflict.MOVE, Conflict.REMOVE) and any(n > 1 for n in counts.values()):
+        labeled_embs = [e for p, e in zip(labeled_paths, labeled_embs) if counts[p] == 1]
+        labeled_paths = [p for p in labeled_paths if counts[p] == 1]
+    del counts, label_inventory
+
     # Embed and export by batch, load in images to export first
     paths = get_im_paths(raw_f)
     

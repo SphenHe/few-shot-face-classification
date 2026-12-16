@@ -431,6 +431,7 @@ def embed_batch(
     return return_paths, return_embeddings
 
 
+@torch.inference_mode()
 def embed_batch_with_boxes(
         paths: List[Path],
         device: str = "cpu",
@@ -444,36 +445,45 @@ def embed_batch_with_boxes(
     resolved_device = _network_device(vggface2)
     face_batch_size = resolve_face_batch_size()
     return_paths, return_boxes = [], []
-    cropped_faces: List[torch.Tensor] = []
+    return_embeddings = []
+    pending = []
+    count = 0
+
+    def flush():
+        faces = pending[0] if len(pending) == 1 else torch.cat(pending, dim=0)
+        pending.clear()
+        return_embeddings.extend(_embed_face_tensor_batch(
+            faces, vggface2, resolved_device, face_batch_size=face_batch_size,
+        ))
+
     for path in paths:
         im = load_single(path)
         boxes, _ = mtcnn.detect(im)
-        if boxes is None or len(boxes) == 0:
+        if boxes is None:
             continue
-
-        img_cropped = mtcnn.extract(im, boxes, save_path=None)
-        if img_cropped is None:
-            continue
-        if img_cropped.ndim == 3:
-            img_cropped = img_cropped.unsqueeze(0)
-
-        face_count = min(len(boxes), img_cropped.shape[0])
-        if face_count == 0:
-            continue
-        cropped_faces.append(img_cropped[:face_count])
-        return_paths += [path] * face_count
-        return_boxes += [np.asarray(box) for box in boxes[:face_count]]
-
-    if not cropped_faces:
-        return [], [], []
-
-    faces = torch.cat(cropped_faces, dim=0)
-    return_embeddings = _embed_face_tensor_batch(
-        faces,
-        vggface2,
-        resolved_device,
-        face_batch_size=face_batch_size,
-    )
+        # Limit extraction itself, including for a single crowded photo.
+        start = 0
+        while start < len(boxes):
+            subset = boxes[start:start + face_batch_size - count]
+            start += len(subset)
+            crops = mtcnn.extract(im, subset, save_path=None)
+            if crops is None:
+                continue
+            if crops.ndim == 3:
+                crops = crops.unsqueeze(0)
+            n = min(len(subset), crops.shape[0])
+            if not n:
+                continue
+            pending.append(crops[:n])
+            del crops
+            return_paths.extend([path] * n)
+            return_boxes.extend(np.asarray(box) for box in subset[:n])
+            count += n
+            if count == face_batch_size:
+                flush()
+                count = 0
+    if pending:
+        flush()
     return return_paths, return_embeddings, return_boxes
 
 
